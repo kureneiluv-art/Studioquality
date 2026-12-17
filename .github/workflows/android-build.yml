@@ -38,8 +38,7 @@ jobs:
 
       - name: Build Debug APK
         run: |
-          PROJECT_DIR=$(find "${{ inputs.extract_dir }}" -maxdepth 3 \( -name "settings.gradle.kts" -o -name "settings.gradle" \) -printf '%h
-' | head -n 1)
+          PROJECT_DIR=$(find "${{ inputs.extract_dir }}" -maxdepth 3 \( -name "settings.gradle.kts" -o -name "settings.gradle" \) -printf '%h\n' | head -n 1)
           if [ -z "$PROJECT_DIR" ]; then
             echo "ERROR: Could not find settings.gradle.kts or settings.gradle inside ${{ inputs.extract_dir }}"
             exit 1
