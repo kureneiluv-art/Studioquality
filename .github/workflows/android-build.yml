@@ -1,0 +1,54 @@
+name: Extract ZIP and Build APK
+
+on:
+  workflow_dispatch:
+    inputs:
+      zip_file:
+        description: 'Path to project ZIP in repository root'
+        required: true
+        default: 'StudioQualityOffline.zip'
+      extract_dir:
+        description: 'Folder to extract ZIP into'
+        required: true
+        default: 'extracted_app'
+
+jobs:
+  extract-and-build:
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Extract ZIP archive
+        run: |
+          mkdir -p "${{ inputs.extract_dir }}"
+          unzip -o "${{ inputs.zip_file }}" -d "${{ inputs.extract_dir }}"
+          ls -la "${{ inputs.extract_dir }}"
+
+      - name: Set up JDK 17
+        uses: actions/setup-java@v4
+        with:
+          java-version: '17'
+          distribution: 'temurin'
+          cache: gradle
+          cache-dependency-path: "${{ inputs.extract_dir }}/**/*.gradle*"
+
+      - name: Setup Android SDK
+        uses: android-actions/setup-android@v3
+
+      - name: Build Debug APK
+        run: |
+          cd "${{ inputs.extract_dir }}"
+          if [ -f "./gradlew" ]; then
+            chmod +x ./gradlew
+            ./gradlew assembleDebug
+          else
+            gradle assembleDebug
+          fi
+
+      - name: Upload APK Artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: StudioQuality-debug-apk
+          path: "${{ inputs.extract_dir }}/app/build/outputs/apk/debug/app-debug.apk"
