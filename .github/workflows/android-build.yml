@@ -1,55 +1,116 @@
-name: Extract ZIP and Build APK
+name: Build APK from Uploaded ZIP
 
 on:
   workflow_dispatch:
     inputs:
-      zip_file:
-        description: 'Path to project ZIP in repository root'
-        required: true
-        default: 'StudioQualityOffline.zip'
-      extract_dir:
-        description: 'Folder to extract ZIP into'
-        required: true
-        default: 'extracted_app'
+      zip_path:
+        description: "Optional exact ZIP filename/path (leave blank to auto-pick the newest *.zip)"
+        required: false
+        default: ""
+        type: string
+
+permissions:
+  contents: read
 
 jobs:
-  extract-and-build:
+  build:
     runs-on: ubuntu-latest
 
     steps:
       - name: Checkout repository
-        uses: actions/checkout@v4
+        uses: actions/checkout@v7
 
-      - name: Extract ZIP archive
+      - name: Find and validate ZIP file
+        id: find_zip
+        shell: bash
         run: |
-          mkdir -p "${{ inputs.extract_dir }}"
-          unzip -o "${{ inputs.zip_file }}" -d "${{ inputs.extract_dir }}"
-          echo "=== Extracted contents ==="
-          find "${{ inputs.extract_dir }}" -maxdepth 3 -not -path '*/.*'
+          set -euo pipefail
+          ZIP_INPUT="${{ inputs.zip_path }}"
 
-      - name: Set up JDK 17
-        uses: actions/setup-java@v4
-        with:
-          java-version: '17'
-          distribution: 'temurin'
+          if [ -n "$ZIP_INPUT" ]; then
+            if [ ! -f "$ZIP_INPUT" ]; then
+              echo "ERROR: Specified ZIP file '$ZIP_INPUT' not found."
+              exit 1
+            fi
+            ZIP_FILE="$ZIP_INPUT"
+          else
+            # Automatically pick the most recently modified *.zip in the repo root (or 1 level deep)
+            ZIP_FILE=$(find . -maxdepth 2 -type f -name "*.zip" -printf "%T@ %p\n" | sort -nr | head -n 1 | cut -d' ' -f2-)
+            if [ -z "$ZIP_FILE" ]; then
+              echo "ERROR: No .zip file found in the repository."
+              exit 1
+            fi
+          fi
 
-      - name: Setup Android SDK
-        uses: android-actions/setup-android@v4
+          echo "Selected ZIP: $ZIP_FILE"
+          unzip -t "$ZIP_FILE" > /dev/null
+          echo "zip_file=$ZIP_FILE" >> "$GITHUB_OUTPUT"
 
-      - name: Build Debug APK
+      - name: Extract ZIP into workspace
+        id: extract
+        shell: bash
         run: |
-          PROJECT_DIR=$(find "${{ inputs.extract_dir }}" -maxdepth 3 \( -name "settings.gradle.kts" -o -name "settings.gradle" \) -printf '%h\n' | head -n 1)
-          if [ -z "$PROJECT_DIR" ]; then
-            echo "ERROR: Could not find settings.gradle.kts or settings.gradle inside ${{ inputs.extract_dir }}"
+          set -euo pipefail
+          ZIP_FILE="${{ steps.find_zip.outputs.zip_file }}"
+          rm -rf build_src
+          mkdir -p build_src
+          unzip -q -o "$ZIP_FILE" -d build_src
+
+          # Find the Android project root (supports ZIPs with or without a top-level folder)
+          SETTINGS_FILE=$(find build_src -maxdepth 4 \( -name "settings.gradle.kts" -o -name "settings.gradle" \) | head -n 1)
+          if [ -z "$SETTINGS_FILE" ]; then
+            echo "ERROR: Could not find settings.gradle or settings.gradle.kts inside $ZIP_FILE"
             exit 1
           fi
-          echo "Found Gradle project at: $PROJECT_DIR"
-          cd "$PROJECT_DIR"
-          gradle --no-daemon assembleDebug
-          echo "APK_ROOT=$PROJECT_DIR" >> "$GITHUB_ENV"
 
-      - name: Upload APK Artifact
+          PROJECT_DIR=$(dirname "$SETTINGS_FILE")
+          echo "Detected Android project root: $PROJECT_DIR"
+          echo "project_dir=$PROJECT_DIR" >> "$GITHUB_OUTPUT"
+
+      - name: Set up JDK 17
+        uses: actions/setup-java@v6
+        with:
+          distribution: temurin
+          java-version: "17"
+
+      - name: Set up Android SDK
+        uses: android-actions/setup-android@v3
+
+      - name: Set up Gradle (fallback if wrapper jar is missing)
+        if: hashFiles('**/gradle-wrapper.jar') == ''
+        uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: "8.9"
+
+      - name: Build Debug APK
+        working-directory: ${{ steps.extract.outputs.project_dir }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          if [ -f "./gradlew" ] && [ -f "gradle/wrapper/gradle-wrapper.jar" ]; then
+            chmod +x ./gradlew
+            ./gradlew assembleDebug --no-daemon --stacktrace
+          else
+            gradle assembleDebug --no-daemon --stacktrace
+          fi
+
+      - name: Collect and list APK(s)
+        id: apk_check
+        shell: bash
+        run: |
+          set -euo pipefail
+          PROJECT_DIR="${{ steps.extract.outputs.project_dir }}"
+          APK_COUNT=$(find "$PROJECT_DIR" -path "*/build/outputs/apk/debug/*.apk" | wc -l)
+          if [ "$APK_COUNT" -eq 0 ]; then
+            echo "ERROR: Build finished but no debug APK was found."
+            exit 1
+          fi
+          echo "Found $APK_COUNT debug APK(s):"
+          find "$PROJECT_DIR" -path "*/build/outputs/apk/debug/*.apk" -exec ls -lh {} +
+
+      - name: Upload Debug APK artifact
         uses: actions/upload-artifact@v4
         with:
-          name: StudioQuality-debug-apk
-          path: "${{ env.APK_ROOT }}/app/build/outputs/apk/debug/app-debug.apk"
+          name: debug-apk
+          path: ${{ steps.extract.outputs.project_dir }}/**/build/outputs/apk/debug/*.apk
+          if-no-files-found: error
