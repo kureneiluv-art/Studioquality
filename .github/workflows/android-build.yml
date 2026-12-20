@@ -73,9 +73,6 @@ jobs:
           distribution: temurin
           java-version: "17"
 
-      - name: Set up Android SDK
-        uses: android-actions/setup-android@v3
-
       - name: Set up Gradle (fallback if wrapper jar is missing)
         if: hashFiles('**/gradle-wrapper.jar') == ''
         uses: gradle/actions/setup-gradle@v4
@@ -87,6 +84,8 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
+          # ubuntu-latest already includes the Android SDK at $ANDROID_HOME / $ANDROID_SDK_ROOT
+          echo "ANDROID_HOME=$ANDROID_HOME"
           if [ -f "./gradlew" ] && [ -f "gradle/wrapper/gradle-wrapper.jar" ]; then
             chmod +x ./gradlew
             ./gradlew assembleDebug --no-daemon --stacktrace
